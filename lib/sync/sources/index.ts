@@ -9,11 +9,13 @@
 import type { SourceAdapter } from "../types";
 import { desaparecidosTerremotoAdapter } from "./desaparecidos-terremoto";
 import { venezuelaTeBuscaAdapter } from "./venezuela-te-busca";
+import { personasDesaparecidasSupabaseAdapter } from "./personas-desaparecidas-supabase";
 
 /** Todas las fuentes registradas (habilitadas o no). */
 export const ALL_SOURCES: SourceAdapter[] = [
   desaparecidosTerremotoAdapter,
   venezuelaTeBuscaAdapter,
+  personasDesaparecidasSupabaseAdapter,
 ];
 
 /** Adaptadores activos según `SYNC_SOURCES` (csv de ids); todas si no se define. */
