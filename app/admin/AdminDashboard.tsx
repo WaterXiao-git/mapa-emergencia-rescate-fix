@@ -8,9 +8,18 @@ import {
   type ReportType,
 } from "@/lib/types";
 import AdminLogin from "../components/AdminLogin";
+import { formatDonationUsd } from "@/lib/donation-shared";
 
 const ADMIN_STORAGE_KEY = "emergency:adminToken";
 const POLL_INTERVAL_MS = 7000;
+const OPENPANEL_CLIENT_ID = process.env.NEXT_PUBLIC_OPENPANEL_CLIENT_ID;
+const OPENPANEL_DASHBOARD_URL = process.env.NEXT_PUBLIC_OPENPANEL_DASHBOARD_URL;
+const OPENPANEL_REALTIME_URL = OPENPANEL_DASHBOARD_URL
+  ? `${OPENPANEL_DASHBOARD_URL.replace(/\/$/, "")}/realtime`
+  : "";
+const OPENPANEL_EVENTS_URL = OPENPANEL_DASHBOARD_URL
+  ? `${OPENPANEL_DASHBOARD_URL.replace(/\/$/, "")}/events`
+  : "";
 
 interface Report {
   id: string;
@@ -30,23 +39,49 @@ interface Message {
   text: string;
   createdAt: number;
 }
-interface Person {
-  id: string;
+interface SyncRun {
+  source: string;
+  trigger: string | null;
+  ok: boolean;
+  fetched: number;
+  inserted: number;
+  updated: number;
+  errors: number;
+  fromPage: number | null;
+  toPage: number | null;
+  cycleCompleted: boolean | null;
+  error: string | null;
+  durationMs: number;
+  startedAt: number;
+}
+interface SyncStateRow {
+  source: string;
+  nextPage: number;
+  totalPages: number | null;
+  lastRunAt: number | null;
+  lastCycleCompletedAt: number | null;
+}
+interface DuplicateGroup {
   name: string;
-  age: number | null;
-  description: string;
-  lastSeen: string;
-  contact: string;
-  photoUrl: string | null;
-  status?: "active" | "found";
-  resolutionNote?: string | null;
-  resolutionPhotoUrl?: string | null;
-  resolvedAt?: number | null;
-  createdAt: number;
+  count: number;
+  distinctAges: number;
+  distinctLocations: number;
+  classification: "same-person" | "homonyms";
+}
+interface DuplicateReport {
+  totalRows: number;
+  duplicateGroups: number;
+  collapsibleRows: number;
+  samePersonGroups: number;
+  samePersonCollapsible: number;
+  homonymGroups: number;
+  topGroups: DuplicateGroup[];
+  generatedAt: number;
 }
 interface AdminData {
   generatedAt: number;
   persistent: boolean;
+  sync?: { runs: SyncRun[]; state: SyncStateRow[] };
   stats: {
     reports: {
       total: number;
@@ -69,7 +104,41 @@ interface AdminData {
   people: Person[];
 }
 
-type Tab = "reports" | "chat" | "missing";
+interface Person {
+  id: string;
+  name: string;
+  age: number | null;
+  description: string;
+  lastSeen: string;
+  contact: string;
+  photoUrl: string | null;
+  status?: "active" | "found";
+  resolutionNote?: string | null;
+  resolutionPhotoUrl?: string | null;
+  resolvedAt?: number | null;
+  createdAt: number;
+}
+
+interface DonationRow {
+  id: string;
+  name: string;
+  amountCents: number;
+  createdAt: number;
+}
+
+interface AdminDonationsData {
+  generatedAt: number;
+  stats: {
+    count: number;
+    totalCents: number;
+    last24hCount: number;
+    last24hCents: number;
+  };
+  donations: DonationRow[];
+}
+
+type Tab = "analytics" | "reports" | "chat" | "missing" | "donations";
+type RemovableTab = "reports" | "chat" | "missing";
 
 function timeAgo(ts: number): string {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -128,9 +197,16 @@ export default function AdminDashboard() {
   const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [data, setData] = useState<AdminData | null>(null);
-  const [tab, setTab] = useState<Tab>("reports");
+  const [donationsData, setDonationsData] = useState<AdminDonationsData | null>(
+    null,
+  );
+  const [tab, setTab] = useState<Tab>("analytics");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [dupReport, setDupReport] = useState<DuplicateReport | null>(null);
+  const [loadingDup, setLoadingDup] = useState(false);
+  const [dupOpen, setDupOpen] = useState(false);
 
   useEffect(() => {
     setToken(sessionStorage.getItem(ADMIN_STORAGE_KEY));
@@ -169,6 +245,27 @@ export default function AdminDashboard() {
     }
   }, [logout]);
 
+  const fetchDonations = useCallback(async () => {
+    const current = sessionStorage.getItem(ADMIN_STORAGE_KEY);
+    if (!current) return;
+    try {
+      const res = await fetch("/api/admin/donations", {
+        headers: { "x-admin-token": current },
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        logout();
+        setError("Tu sesión expiró. Vuelve a iniciar sesión.");
+        return;
+      }
+      if (!res.ok) return;
+      setDonationsData(await res.json());
+      setError(null);
+    } catch {
+      // se reintenta en el siguiente ciclo
+    }
+  }, [logout]);
+
   useEffect(() => {
     if (!token) return;
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -193,8 +290,32 @@ export default function AdminDashboard() {
     };
   }, [token, fetchData]);
 
+  useEffect(() => {
+    if (!token || tab !== "donations") return;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (interval) return;
+      fetchDonations();
+      interval = setInterval(fetchDonations, POLL_INTERVAL_MS);
+    };
+    const stop = () => {
+      if (interval) clearInterval(interval);
+      interval = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") start();
+      else stop();
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [token, tab, fetchDonations]);
+
   const remove = useCallback(
-    async (kind: Tab, id: string) => {
+    async (kind: RemovableTab, id: string) => {
       if (!token) return;
       const endpoint =
         kind === "reports"
@@ -217,6 +338,60 @@ export default function AdminDashboard() {
     },
     [token],
   );
+
+  const runSyncNow = useCallback(async () => {
+    const current = sessionStorage.getItem(ADMIN_STORAGE_KEY);
+    if (!current || syncing) return;
+    setSyncing(true);
+    try {
+      await fetch("/api/sync/run?mode=chunk", {
+        method: "POST",
+        headers: { "x-admin-token": current },
+      });
+      await fetchData();
+    } catch {
+      // se refleja en el próximo poll
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, fetchData]);
+
+  const resetCursor = useCallback(async () => {
+    const current = sessionStorage.getItem(ADMIN_STORAGE_KEY);
+    if (!current) return;
+    if (!window.confirm("¿Reiniciar el cursor a la página 1? El próximo barrido empezará desde el inicio.")) {
+      return;
+    }
+    try {
+      await fetch("/api/sync/reset", {
+        method: "POST",
+        headers: { "x-admin-token": current },
+      });
+      await fetchData();
+    } catch {
+      // se refleja en el próximo poll
+    }
+  }, [fetchData]);
+
+  const loadDuplicates = useCallback(async () => {
+    const current = sessionStorage.getItem(ADMIN_STORAGE_KEY);
+    if (!current || loadingDup) return;
+    setLoadingDup(true);
+    try {
+      const res = await fetch("/api/sync/duplicates?limit=50", {
+        headers: { "x-admin-token": current },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        setDupReport(await res.json());
+        setDupOpen(true);
+      }
+    } catch {
+      // se puede reintentar
+    } finally {
+      setLoadingDup(false);
+    }
+  }, [loadingDup]);
 
   const filteredReports = useMemo(() => {
     if (!data) return [];
@@ -248,6 +423,40 @@ export default function AdminDashboard() {
     });
   }, [data, query]);
 
+  const filteredDonations = useMemo(() => {
+    if (!donationsData) return [];
+    const terms = normalize(query).split(/\s+/).filter(Boolean);
+    return donationsData.donations.filter((donation) => {
+      if (terms.length === 0) return true;
+      const hay = normalize(`${donation.name} ${formatDonationUsd(donation.amountCents)}`);
+      return terms.every((t) => hay.includes(t));
+    });
+  }, [donationsData, query]);
+
+  const exportDonationsCsv = useCallback(() => {
+    if (!filteredDonations.length) return;
+    const rows = [
+      ["nombre", "monto_usd", "fecha"],
+      ...filteredDonations.map((donation) => [
+        donation.name,
+        (donation.amountCents / 100).toFixed(2),
+        new Date(donation.createdAt).toISOString(),
+      ]),
+    ];
+    const csv = rows
+      .map((row) =>
+        row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","),
+      )
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `donaciones-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [filteredDonations]);
+
   if (!ready) return null;
 
   if (!token) {
@@ -266,7 +475,7 @@ export default function AdminDashboard() {
   const stats = data?.stats;
 
   return (
-    <main className="min-h-screen bg-slate-100 pb-16">
+    <main id="main" className="min-h-screen bg-slate-100 pb-16">
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white">
         <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
@@ -281,6 +490,16 @@ export default function AdminDashboard() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {OPENPANEL_DASHBOARD_URL && (
+              <a
+                href={OPENPANEL_DASHBOARD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100"
+              >
+                OpenPanel
+              </a>
+            )}
             <Link
               href="/"
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -359,12 +578,180 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              🔄 Sincronización de fuentes
+            </h2>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={resetCursor}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Reiniciar cursor
+              </button>
+              <button
+                type="button"
+                onClick={runSyncNow}
+                disabled={syncing}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+              >
+                {syncing ? "Sincronizando…" : "Sincronizar ahora"}
+              </button>
+            </div>
+          </div>
+
+          {data?.sync?.state && data.sync.state.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {data.sync.state.map((s) => (
+                <span
+                  key={s.source}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-3 py-1 text-xs text-slate-600"
+                >
+                  <span className="font-medium text-slate-800">{s.source}</span>
+                  <span>
+                    · pág {s.nextPage}
+                    {s.totalPages ? `/${s.totalPages}` : ""}
+                  </span>
+                  {s.lastRunAt && (
+                    <span className="text-slate-400">· {timeAgo(s.lastRunAt)}</span>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {data?.sync?.runs && data.sync.runs.length > 0 ? (
+            <ul className="mt-3 divide-y divide-slate-100 text-xs">
+              {data.sync.runs.map((r, i) => (
+                <li
+                  key={i}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5"
+                >
+                  <span className={r.ok ? "text-emerald-600" : "text-red-600"}>
+                    {r.ok ? "✓" : "✕"}
+                  </span>
+                  <span className="text-slate-400">{timeAgo(r.startedAt)}</span>
+                  <span className="rounded bg-slate-100 px-1.5 text-slate-600">
+                    {r.trigger ?? "?"}
+                  </span>
+                  <span className="text-slate-700">
+                    pág {r.fromPage ?? "?"}–{r.toPage ?? "?"} · +{r.inserted} nuevos
+                    {" / "}
+                    {r.updated} act.
+                    {r.errors > 0 && ` · ${r.errors} err`}
+                    {r.cycleCompleted && " · ciclo ✓"}
+                  </span>
+                  {r.error && <span className="text-red-600">{r.error}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-xs text-slate-500">
+              Aún no hay corridas registradas.
+            </p>
+          )}
+
+          <div className="mt-4 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                🔎 Reporte de posibles duplicados
+              </h3>
+              <div className="flex items-center gap-2">
+                {dupReport && (
+                  <button
+                    type="button"
+                    onClick={() => setDupOpen((v) => !v)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {dupOpen ? "▲ Ocultar" : "▼ Mostrar"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={loadDuplicates}
+                  disabled={loadingDup}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {loadingDup ? "Analizando…" : dupReport ? "Regenerar" : "Generar reporte"}
+                </button>
+              </div>
+            </div>
+
+            {dupReport && dupOpen && (
+              <div className="mt-3">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <MetricCard
+                    label="Grupos con duplicados"
+                    value={dupReport.duplicateGroups}
+                    sub={`de ${dupReport.totalRows} registros`}
+                  />
+                  <MetricCard
+                    label="Probable misma persona"
+                    value={dupReport.samePersonGroups}
+                    sub={`~${dupReport.samePersonCollapsible} filas colapsables`}
+                    accent="#16a34a"
+                  />
+                  <MetricCard
+                    label="Posibles homónimos"
+                    value={dupReport.homonymGroups}
+                    sub="revisar a mano (no agrupar)"
+                    accent="#dc2626"
+                  />
+                  <MetricCard
+                    label="Filas colapsables (techo)"
+                    value={dupReport.collapsibleRows}
+                    sub="si se colapsara todo"
+                  />
+                </div>
+
+                <ul className="mt-3 max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 text-xs">
+                  {dupReport.topGroups.map((g, i) => (
+                    <li
+                      key={i}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5"
+                    >
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          g.classification === "same-person"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-red-100 text-red-800"
+                        }`}
+                      >
+                        {g.classification === "same-person"
+                          ? "misma persona"
+                          : "homónimos"}
+                      </span>
+                      <span className="font-medium text-slate-900">{g.name}</span>
+                      <span className="text-slate-500">
+                        {g.count} registros · {g.distinctAges} edad(es) ·{" "}
+                        {g.distinctLocations} ubicación(es)
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Solo detección — no se modifica ni agrupa nada todavía.
+                  &quot;misma persona&quot; = edad consistente; &quot;homónimos&quot;
+                  = varias edades (probablemente personas distintas).
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+
         <div className="mt-6 flex flex-wrap items-center gap-2 border-b border-slate-200">
           {(
             [
+              ["analytics", "Analytics"],
               ["reports", `Reportes (${data?.reports.length ?? 0})`],
               ["missing", `Desaparecidas (${data?.people.length ?? 0})`],
               ["chat", `Chat (${data?.messages.length ?? 0})`],
+              [
+                "donations",
+                `Donaciones (${donationsData?.stats.count ?? 0})`,
+              ],
             ] as [Tab, string][]
           ).map(([key, label]) => (
             <button
@@ -382,20 +769,118 @@ export default function AdminDashboard() {
           ))}
         </div>
 
-        <div className="relative mt-4">
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar en esta sección…"
-            className="w-full max-w-md rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-slate-900"
-          />
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
-            🔎
-          </span>
-        </div>
+        {tab !== "analytics" && (
+          <div className="relative mt-4">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar en esta sección…"
+              className="w-full max-w-md rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-slate-900"
+            />
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+              🔎
+            </span>
+          </div>
+        )}
 
         <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          {tab === "analytics" && (
+            <section>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 p-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
+                    OpenPanel
+                  </p>
+                  <h2 className="mt-1 text-lg font-bold text-slate-900">
+                    Usuarios en vivo y tráfico
+                  </h2>
+                  <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-600">
+                    Las métricas de tráfico se muestran desde OpenPanel. Si ves
+                    una pantalla de login, inicia sesión en OpenPanel en este
+                    navegador y vuelve a cargar el admin.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {OPENPANEL_REALTIME_URL && (
+                    <a
+                      href={OPENPANEL_REALTIME_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Realtime
+                    </a>
+                  )}
+                  {OPENPANEL_EVENTS_URL && (
+                    <a
+                      href={OPENPANEL_EVENTS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Eventos
+                    </a>
+                  )}
+                    {OPENPANEL_DASHBOARD_URL ? (
+                      <a
+                        href={OPENPANEL_DASHBOARD_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Abrir OpenPanel
+                      </a>
+                    ) : (
+                      <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+                        Falta NEXT_PUBLIC_OPENPANEL_DASHBOARD_URL
+                      </span>
+                    )}
+                </div>
+              </div>
+              {OPENPANEL_DASHBOARD_URL ? (
+                <iframe
+                  title="OpenPanel analytics"
+                  src={OPENPANEL_DASHBOARD_URL}
+                  className="h-[75vh] min-h-[680px] w-full bg-white"
+                  referrerPolicy="no-referrer-when-downgrade"
+                  loading="lazy"
+                />
+              ) : (
+                <div className="p-6">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                    Configura `NEXT_PUBLIC_OPENPANEL_DASHBOARD_URL` en Vercel y
+                    vuelve a desplegar para mostrar el dashboard aquí.
+                  </div>
+                </div>
+              )}
+              <div className="grid gap-3 border-t border-slate-100 bg-slate-50 p-4 text-sm md:grid-cols-3">
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <span className="text-slate-500">SDK</span>
+                  <p className="font-semibold text-emerald-700">Instalado</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <span className="text-slate-500">Client ID</span>
+                  <p
+                    className={
+                      OPENPANEL_CLIENT_ID
+                        ? "font-semibold text-emerald-700"
+                        : "font-semibold text-amber-700"
+                    }
+                  >
+                    {OPENPANEL_CLIENT_ID ? "Configurado" : "Pendiente"}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <span className="text-slate-500">Tracking local</span>
+                  <p className="font-semibold text-slate-900">
+                    Desactivado fuera de producción
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+
           {tab === "reports" && (
             <ul className="divide-y divide-slate-100">
               {filteredReports.length === 0 ? (
@@ -583,6 +1068,99 @@ export default function AdminDashboard() {
                   ))
               )}
             </ul>
+          )}
+
+          {tab === "donations" && (
+            <section>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 p-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+                    Donaciones
+                  </p>
+                  <h2 className="mt-1 text-lg font-bold text-slate-900">
+                    Intenciones registradas
+                  </h2>
+                  <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-600">
+                    Lista de personas que iniciaron una donación desde el sitio.
+                    Los montos reflejan lo declarado antes de ir a PayPal.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={exportDonationsCsv}
+                  disabled={filteredDonations.length === 0}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Exportar CSV
+                </button>
+              </div>
+
+              <div className="grid gap-3 border-b border-slate-100 bg-slate-50 p-4 sm:grid-cols-3">
+                <MetricCard
+                  label="Total recaudado"
+                  value={
+                    donationsData
+                      ? formatDonationUsd(donationsData.stats.totalCents)
+                      : "—"
+                  }
+                  sub="Suma de montos declarados"
+                  accent="#d97706"
+                />
+                <MetricCard
+                  label="Donantes"
+                  value={donationsData?.stats.count ?? "—"}
+                  sub="Personas que iniciaron donación"
+                />
+                <MetricCard
+                  label="Últimas 24 h"
+                  value={
+                    donationsData
+                      ? `${donationsData.stats.last24hCount} · ${formatDonationUsd(donationsData.stats.last24hCents)}`
+                      : "—"
+                  }
+                  sub="Cantidad y monto del último día"
+                  accent="#9333ea"
+                />
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-left text-sm">
+                  <thead className="border-b border-slate-100 bg-white text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Nombre</th>
+                      <th className="px-4 py-3 font-semibold">Monto</th>
+                      <th className="px-4 py-3 font-semibold">Fecha</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredDonations.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={3}
+                          className="px-4 py-8 text-center text-slate-500"
+                        >
+                          {donationsData ? "Sin donaciones." : "Cargando donaciones…"}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredDonations.map((donation) => (
+                        <tr key={donation.id} className="bg-white">
+                          <td className="px-4 py-3 font-medium text-slate-900">
+                            {donation.name}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">
+                            {formatDonationUsd(donation.amountCents)}
+                          </td>
+                          <td className="px-4 py-3 text-slate-500">
+                            {fmt(donation.createdAt)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           )}
         </div>
       </div>

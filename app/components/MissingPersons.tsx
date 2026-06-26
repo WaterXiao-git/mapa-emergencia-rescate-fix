@@ -1,11 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MissingPersonForm, {
   type MissingPersonPayload,
 } from "./MissingPersonForm";
 import MissingPersonDetail from "./MissingPersonDetail";
 import { useLowBandwidthMode } from "./useLowBandwidthMode";
+import {
+  trackMissingReportAfterNoResults,
+  trackMissingReportStarted,
+  trackPersonDetailViewed,
+  trackPersonSearchResultsLoaded,
+  trackPersonSearchStarted,
+} from "./analytics";
 import { timeAgo } from "@/lib/format";
 
 interface MissingPerson {
@@ -27,6 +34,9 @@ const POLL_INTERVAL_MS = 8000;
 const LOW_BANDWIDTH_POLL_INTERVAL_MS = 45_000;
 const SEARCH_DEBOUNCE_MS = 300;
 const PAGE_SIZE = 48;
+// Mínimo de caracteres para buscar (espeja MIN_SEARCH_LEN del servidor): por
+// debajo, el índice trigram no aplica y haríamos un seq scan completo.
+const MIN_SEARCH_LEN = 3;
 const ADMIN_STORAGE_KEY = "emergency:adminToken";
 
 function extractPhone(contact: string): string | null {
@@ -47,6 +57,7 @@ function pageWindow(page: number, totalPages: number): number[] {
 export default function MissingPersons() {
   const [people, setPeople] = useState<MissingPerson[]>([]);
   const [total, setTotal] = useState(0);
+  const [totalCapped, setTotalCapped] = useState(false);
   const [totalPages, setTotalPages] = useState(1);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
@@ -58,10 +69,15 @@ export default function MissingPersons() {
   const [lastFetchAt, setLastFetchAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState<number>(() => Date.now());
+  const lastTrackedSearchRef = useRef("");
+  const lastTrackedResultsRef = useRef("");
   const network = useLowBandwidthMode(
     POLL_INTERVAL_MS,
     LOW_BANDWIDTH_POLL_INTERVAL_MS,
   );
+  const requestIdRef = useRef(0);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
+  const initialPageRef = useRef(true);
 
   // Debounce de la búsqueda: al cambiar el término volvemos a la página 1.
   useEffect(() => {
@@ -72,8 +88,16 @@ export default function MissingPersons() {
     return () => clearTimeout(t);
   }, [query]);
 
+  useEffect(() => {
+    const q = debouncedQuery.trim();
+    if (!q || lastTrackedSearchRef.current === q) return;
+    lastTrackedSearchRef.current = q;
+    trackPersonSearchStarted("missing_persons", true);
+  }, [debouncedQuery]);
+
   const load = useCallback(
     async (manual = false) => {
+      const requestId = ++requestIdRef.current;
       setAdminToken(sessionStorage.getItem(ADMIN_STORAGE_KEY));
       if (manual) setRefreshing(true);
       try {
@@ -81,19 +105,38 @@ export default function MissingPersons() {
           page: String(page),
           pageSize: String(PAGE_SIZE),
         });
-        if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+        // Solo buscamos con MIN_SEARCH_LEN+ caracteres; por debajo, listado normal.
+        if (debouncedQuery.trim().length >= MIN_SEARCH_LEN) {
+          params.set("q", debouncedQuery.trim());
+        }
         // El refresco manual evita la caché del CDN; el polling la aprovecha.
         if (manual) params.set("_", String(Date.now()));
         const res = await fetch(`/api/missing?${params.toString()}`, {
-          cache: "no-store",
+          cache: "no-cache",
         });
         if (!res.ok) return;
         const data = await res.json();
-        setPeople(data.people ?? []);
-        setTotal(data.total ?? 0);
+        // Ignorar respuestas de solicitudes anteriores (carrera con polling).
+        if (requestId !== requestIdRef.current) return;
+        const nextPeople = data.people ?? [];
+        const nextTotal = data.total ?? 0;
+        setPeople(nextPeople);
+        setTotal(nextTotal);
+        setTotalCapped(Boolean(data.totalCapped));
         setTotalPages(data.totalPages ?? 1);
         setPersistent(Boolean(data.persistent));
         setLastFetchAt(Date.now());
+        if (debouncedQuery.trim()) {
+          const resultsKey = `${debouncedQuery.trim()}:${page}:${nextTotal}`;
+          if (lastTrackedResultsRef.current !== resultsKey) {
+            lastTrackedResultsRef.current = resultsKey;
+            trackPersonSearchResultsLoaded({
+              source: "missing_persons",
+              resultsCount: nextTotal,
+              page,
+            });
+          }
+        }
         // El servidor acota la página al rango válido (p. ej. tras borrados).
         if (typeof data.page === "number" && data.page !== page) {
           setPage(data.page);
@@ -136,6 +179,30 @@ export default function MissingPersons() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [load, network.pollIntervalMs]);
+
+  // Al cambiar de página, hacemos scroll al inicio de la lista para mostrar
+  // los nuevos resultados (no en la carga inicial).
+  useEffect(() => {
+    if (initialPageRef.current) {
+      initialPageRef.current = false;
+      return;
+    }
+    listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [page]);
+
+  useEffect(() => {
+    const openFromHash = () => {
+      if (window.location.hash === "#reportar-desaparecido") {
+        setShowForm(true);
+        document
+          .getElementById("desaparecidas")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, []);
 
   const handleSubmit = useCallback(async (payload: MissingPersonPayload) => {
     const res = await fetch("/api/missing", {
@@ -191,11 +258,14 @@ export default function MissingPersons() {
   );
 
   const pages = useMemo(() => pageWindow(page, totalPages), [page, totalPages]);
-  const isSearching = debouncedQuery.trim().length > 0;
+  const isSearching = debouncedQuery.trim().length >= MIN_SEARCH_LEN;
+  // El usuario empezó a escribir pero aún no alcanza el mínimo para buscar.
+  const queryTooShort =
+    debouncedQuery.trim().length > 0 &&
+    debouncedQuery.trim().length < MIN_SEARCH_LEN;
 
   return (
-    <section id="desaparecidas" className="mx-auto w-full max-w-7xl px-4 pb-14">
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+    <div ref={listTopRef} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -230,13 +300,18 @@ export default function MissingPersons() {
               </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowForm(true)}
-            className="shrink-0 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
-          >
-            + Reportar desaparecida
-          </button>
+          {!isSearching && (
+            <button
+              type="button"
+              onClick={() => {
+                trackMissingReportStarted("missing_persons_header");
+                setShowForm(true);
+              }}
+              className="shrink-0 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
+            >
+              + Reportar desaparecida
+            </button>
+          )}
         </div>
 
         <div className="relative mt-4">
@@ -253,18 +328,42 @@ export default function MissingPersons() {
           </span>
         </div>
 
-        {isSearching && (
+        {queryTooShort && (
           <p className="mt-3 text-xs font-medium text-slate-500">
-            {total} resultado{total === 1 ? "" : "s"} para “{debouncedQuery.trim()}”
+            Escribe al menos {MIN_SEARCH_LEN} letras para buscar.
+          </p>
+        )}
+
+        {isSearching && (
+          <p
+            aria-live="polite"
+            className="mt-3 text-xs font-medium text-slate-500"
+          >
+            {totalCapped ? `${total}+` : total} resultado{total === 1 ? "" : "s"} para “{debouncedQuery.trim()}”
           </p>
         )}
 
         {people.length === 0 ? (
-          <p className="mt-6 rounded-xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-            {isSearching
-              ? `No se encontraron personas para “${debouncedQuery.trim()}”.`
-              : "Aún no hay personas reportadas. Usa el botón para agregar la primera."}
-          </p>
+          <div className="mt-6 rounded-xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+            <p>
+              {isSearching
+                ? `No se encontraron personas para “${debouncedQuery.trim()}”.`
+                : "Aún no hay personas reportadas. Usa el botón para agregar la primera."}
+            </p>
+            {isSearching && (
+              <button
+                type="button"
+                onClick={() => {
+                  trackMissingReportAfterNoResults("missing_empty_state");
+                  trackMissingReportStarted("missing_empty_state");
+                  setShowForm(true);
+                }}
+                className="mt-4 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700"
+              >
+                Reportar desaparecido
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <ul className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -277,7 +376,14 @@ export default function MissingPersons() {
                   >
                     <button
                       type="button"
-                      onClick={() => setSelected(person)}
+                      onClick={() => {
+                        trackPersonDetailViewed({
+                          status: person.status,
+                          hasPhoto: Boolean(person.photoUrl),
+                          source: "missing_card",
+                        });
+                        setSelected(person);
+                      }}
                       aria-label={`Ver detalle de ${person.name}`}
                       className="flex w-full gap-3 p-3 text-left transition active:bg-slate-50"
                     >
@@ -425,36 +531,35 @@ export default function MissingPersons() {
             Modo demo: los reportes no se están guardando de forma permanente.
           </p>
         )}
+
+        {showForm && (
+          <MissingPersonForm
+            onCancel={() => setShowForm(false)}
+            onSubmit={handleSubmit}
+            onViewExisting={(candidate) => {
+              // El usuario reconoció a su persona ya reportada: cerramos el
+              // formulario y abrimos su ficha en vez de crear un duplicado.
+              setShowForm(false);
+              setSelected({
+                ...candidate,
+                resolutionNote: null,
+                resolutionPhotoUrl: null,
+                resolvedAt: null,
+                createdAt: Date.now(),
+              });
+            }}
+          />
+        )}
+
+        {selected && (
+          <MissingPersonDetail
+            person={selected}
+            people={people}
+            onNavigate={setSelected}
+            onClose={() => setSelected(null)}
+            onMarkFound={(payload) => handleMarkFound(selected.id, payload)}
+          />
+        )}
       </div>
-
-      {showForm && (
-        <MissingPersonForm
-          onCancel={() => setShowForm(false)}
-          onSubmit={handleSubmit}
-          onViewExisting={(candidate) => {
-            // El usuario reconoció a su persona ya reportada: cerramos el
-            // formulario y abrimos su ficha en vez de crear un duplicado.
-            setShowForm(false);
-            setSelected({
-              ...candidate,
-              resolutionNote: null,
-              resolutionPhotoUrl: null,
-              resolvedAt: null,
-              createdAt: Date.now(),
-            });
-          }}
-        />
-      )}
-
-      {selected && (
-        <MissingPersonDetail
-          person={selected}
-          people={people}
-          onNavigate={setSelected}
-          onClose={() => setSelected(null)}
-          onMarkFound={(payload) => handleMarkFound(selected.id, payload)}
-        />
-      )}
-    </section>
   );
 }
