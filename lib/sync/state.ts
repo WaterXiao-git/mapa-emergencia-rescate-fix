@@ -117,6 +117,9 @@ export async function resetSyncCursor(source?: string): Promise<void> {
 
 export type SyncTrigger = "cron" | "manual";
 
+/** Máximo de corridas que se conservan en la bitácora (retención). */
+const MAX_SYNC_RUNS = 1000;
+
 /** Registra una corrida en la bitácora (best-effort: no rompe el sync si falla). */
 export async function recordSyncRun(
   result: SyncResult,
@@ -125,7 +128,8 @@ export async function recordSyncRun(
   if (!hasDbEnv()) return;
   try {
     await ensureStateSchema();
-    await getSql()`
+    const sql = getSql();
+    await sql`
       INSERT INTO sync_runs (
         source, trigger, ok, fetched, inserted, updated, skipped, errors,
         from_page, to_page, next_page, cycle_completed, error,
@@ -136,6 +140,14 @@ export async function recordSyncRun(
         ${result.fromPage ?? null}, ${result.toPage ?? null}, ${result.nextPage ?? null},
         ${result.cycleCompleted ?? null}, ${result.error ?? null},
         ${result.durationMs}, ${result.startedAt}, ${result.finishedAt}
+      )
+    `;
+    // Retención: acota la bitácora a las últimas MAX_SYNC_RUNS (evita que crezca
+    // sin límite con el cron). No-op si hay menos filas.
+    await sql`
+      DELETE FROM sync_runs
+      WHERE id NOT IN (
+        SELECT id FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ${MAX_SYNC_RUNS}
       )
     `;
   } catch {
