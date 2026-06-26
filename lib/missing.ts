@@ -760,10 +760,22 @@ const CONFLICT_UPDATE_SET = `
   resolved_at = COALESCE(EXCLUDED.resolved_at, missing_persons.resolved_at)`;
 
 /**
+ * Heurística anti-spam: un nombre de persona no contiene URLs ni dominios.
+ * Las fuentes han sido spameadas con anuncios (ej. "TRUSTEDF57 - infinityhotel.it").
+ * Rechazamos nombres con http(s), www. o un token tipo dominio.
+ */
+const SPAMMY_NAME =
+  /(https?:\/\/|www\.|[a-z0-9-]+\.(com|net|org|it|xyz|info|online|shop|store|io|co|ru|top|biz|app|site))/i;
+
+export function isSpammyName(name: string): boolean {
+  return SPAMMY_NAME.test(name);
+}
+
+/**
  * Prepara los valores de una fila a partir de un registro externo. El
  * `external_id` se guarda CRUDO; la unicidad es por (source, external_id) — ver
  * índice compuesto en ensureSchema. Devuelve null si el registro es inválido
- * (sin source/externalId/name) para que el caller lo cuente como saltado.
+ * (sin source/externalId/name, o nombre spam) para que el caller lo cuente como saltado.
  */
 function buildExternalRow(
   input: ExternalPerson,
@@ -771,7 +783,7 @@ function buildExternalRow(
   const externalId = (input.externalId ?? "").trim();
   const source = clipText(input.source, 120);
   const name = clipText(input.name, MAX_NAME);
-  if (!externalId || !source || !name) return null;
+  if (!externalId || !source || !name || isSpammyName(name)) return null;
 
   const status: MissingStatus = input.status === "found" ? "found" : "active";
   // El contacto solo llega si el adaptador decidió importarlo (ver RFC §6).
