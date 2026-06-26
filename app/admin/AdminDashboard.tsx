@@ -207,6 +207,7 @@ export default function AdminDashboard() {
   const [dupReport, setDupReport] = useState<DuplicateReport | null>(null);
   const [loadingDup, setLoadingDup] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(true);
 
   useEffect(() => {
     setToken(sessionStorage.getItem(ADMIN_STORAGE_KEY));
@@ -623,8 +624,17 @@ export default function AdminDashboard() {
           )}
 
           {data?.sync?.runs && data.sync.runs.length > 0 ? (
-            <ul className="mt-3 divide-y divide-slate-100 text-xs">
-              {data.sync.runs.map((r, i) => (
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={() => setRunsOpen((v) => !v)}
+                className="text-xs font-medium text-slate-500 hover:text-slate-700"
+              >
+                {runsOpen ? "▲ Ocultar" : "▼ Mostrar"} historial ({data.sync.runs.length})
+              </button>
+              {runsOpen && (
+                <ul className="mt-2 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100 text-xs">
+                  {data.sync.runs.map((r, i) => (
                 <li
                   key={i}
                   className="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5"
@@ -646,7 +656,9 @@ export default function AdminDashboard() {
                   {r.error && <span className="text-red-600">{r.error}</span>}
                 </li>
               ))}
-            </ul>
+                </ul>
+              )}
+            </div>
           ) : (
             <p className="mt-3 text-xs text-slate-500">
               Aún no hay corridas registradas.
