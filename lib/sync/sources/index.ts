@@ -7,13 +7,20 @@
  */
 
 import type { SourceAdapter } from "../types";
-import { desaparecidosTerremotoAdapter } from "./desaparecidos-terremoto";
+// import { desaparecidosTerremotoAdapter } from "./desaparecidos-terremoto"; // DESACTIVADA: fuente spameada
 import { venezuelaTeBuscaAdapter } from "./venezuela-te-busca";
 import { personasDesaparecidasSupabaseAdapter } from "./personas-desaparecidas-supabase";
 
-/** Todas las fuentes registradas (habilitadas o no). */
+/**
+ * Todas las fuentes registradas (habilitadas o no).
+ *
+ * `desaparecidosTerremotoAdapter` está DESACTIVADA: la fuente fue spameada
+ * masivamente (anuncios "TRUSTEDF57 - infinityhotel.it"). Aunque el filtro
+ * anti-spam (lib/missing.isSpammyName / buildExternalRow) ya rechaza esos
+ * nombres, no volvemos a sincronizar esa fuente hasta que esté limpia.
+ */
 export const ALL_SOURCES: SourceAdapter[] = [
-  desaparecidosTerremotoAdapter,
+  // desaparecidosTerremotoAdapter, // DESACTIVADA: fuente spameada (ver arriba)
   venezuelaTeBuscaAdapter,
   personasDesaparecidasSupabaseAdapter,
 ];
