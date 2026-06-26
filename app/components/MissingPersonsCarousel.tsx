@@ -10,6 +10,7 @@ import {
 import MissingPersonForm, {
   type MissingPersonPayload,
 } from "./MissingPersonForm";
+import type { DuplicatePerson } from "./DuplicateSuggestions";
 import MissingPersonDetail from "./MissingPersonDetail";
 import { useLowBandwidthMode } from "./useLowBandwidthMode";
 
@@ -302,6 +303,18 @@ export default function MissingPersonsCarousel() {
         <MissingPersonForm
           onCancel={() => setShowForm(false)}
           onSubmit={handleSubmit}
+          onViewExisting={(candidate: DuplicatePerson) => {
+            // El usuario reconoció a su persona ya reportada: cerramos el
+            // formulario y abrimos su ficha en vez de crear un duplicado.
+            setShowForm(false);
+            setSelected({
+              ...candidate,
+              resolutionNote: null,
+              resolutionPhotoUrl: null,
+              resolvedAt: null,
+              createdAt: Date.now(),
+            });
+          }}
         />
       )}
 

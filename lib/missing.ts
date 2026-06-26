@@ -383,6 +383,244 @@ export async function listMissingPage(
   };
 }
 
+/**
+ * Normaliza un teléfono a sus dígitos significativos para comparar contactos.
+ * Quita todo lo que no sea dígito y descarta el prefijo de país de Venezuela
+ * (58) y el 0 inicial de troncal, de modo que "+58 412-1234567",
+ * "0412 1234567" y "4121234567" se consideren el mismo número. Devuelve null
+ * si no quedan suficientes dígitos para ser un teléfono fiable.
+ */
+export function normalizePhone(contact: string | null | undefined): string | null {
+  if (!contact) return null;
+  let digits = contact.replace(/\D/g, "");
+  if (digits.startsWith("58") && digits.length > 10) digits = digits.slice(2);
+  digits = digits.replace(/^0+/, "");
+  return digits.length >= 7 ? digits : null;
+}
+
+/** Señales por las que un candidato se parece al reporte que se está creando. */
+export interface DuplicateReasons {
+  /** Mismo teléfono (normalizado). Señal más fuerte. */
+  phone: boolean;
+  /** El nombre de uno aparece contenido en el del otro (acento-insensible). */
+  name: boolean;
+  /** Misma zona "visto por última vez" (acento-insensible, substring). */
+  place: boolean;
+  /** Edad dentro de ±AGE_MATCH_YEARS años. */
+  age: boolean;
+}
+
+export interface DuplicateCandidate {
+  person: MissingPerson;
+  /** Puntaje agregado; mayor = más probable que sea la misma persona. */
+  score: number;
+  reasons: DuplicateReasons;
+}
+
+export interface FindDuplicatesInput {
+  name: string;
+  age?: number | string | null;
+  lastSeen?: string;
+  contact?: string;
+}
+
+/** Pesos de cada señal. El teléfono domina; nombre es fuerte; zona/edad suman. */
+const DUP_WEIGHT = { phone: 100, name: 40, place: 15, age: 10 } as const;
+/** Puntaje mínimo para considerarlo "posible duplicado" (≈ nombre, o teléfono). */
+const DUP_MIN_SCORE = 40;
+/** Diferencia de edad (años) que aún cuenta como "misma edad". */
+const AGE_MATCH_YEARS = 2;
+/** Cuántos candidatos devolver como máximo. */
+const DUP_LIMIT = 6;
+
+/** Cuántos candidatos pre-filtrados traer de la base como máximo. Es un techo
+ * de seguridad: con índices, las coincidencias reales de teléfono/nombre son
+ * pocas; este LIMIT evita que un término muy común cargue media tabla. */
+const DUP_CANDIDATE_POOL = 60;
+/** Mínimo de dígitos finales del teléfono que deben coincidir en SQL. Comparar
+ * el sufijo absorbe diferencias de prefijo (país/troncal) sin normalizar en DB. */
+const PHONE_SUFFIX_LEN = 7;
+
+interface CandidatePoolParams {
+  targetPhone: string | null;
+  nameTerms: string[];
+  fullName: string;
+}
+
+/**
+ * Trae de la base SOLO los registros que podrían ser duplicados: los que
+ * coinciden por teléfono (comparando los últimos dígitos del contacto, ya sin
+ * separadores) o por nombre (acento-insensible). Con DB esto se resuelve con un
+ * WHERE indexable y un LIMIT, así la app no se cae aunque haya cientos de miles
+ * de registros. Sin DB (modo demo) cae a un filtro en memoria equivalente.
+ */
+async function fetchDuplicateCandidatePool(
+  params: CandidatePoolParams,
+): Promise<MissingPerson[]> {
+  const { targetPhone, nameTerms, fullName } = params;
+
+  if (hasDbEnv()) {
+    await ensureSchema();
+    const sql = getSql();
+
+    const ors: string[] = [];
+    const values: unknown[] = [];
+    let n = 1;
+
+    // Teléfono: quitamos todo lo no-dígito del `contact` en SQL y comparamos los
+    // últimos PHONE_SUFFIX_LEN dígitos contra el sufijo del teléfono buscado.
+    if (targetPhone) {
+      const suffix = targetPhone.slice(-PHONE_SUFFIX_LEN);
+      ors.push(
+        `right(regexp_replace(coalesce(contact, ''), '\\D', '', 'g'), ${PHONE_SUFFIX_LEN}) = $${n++}`,
+      );
+      values.push(suffix);
+    }
+
+    // Nombre: con unaccent disponible comparamos sin acentos; si no, ILIKE crudo.
+    // nameTerms ya viene en minúsculas y sin acentos (se mapeó con stripAccents
+    // en el llamador), así que sirve igual para f_unaccent(...) y para lower(...).
+    const nameExpr = accentSearchReady ? "f_unaccent(name)" : "lower(name)";
+    for (const term of nameTerms) {
+      ors.push(`${nameExpr} ILIKE $${n++}`);
+      values.push(`%${term}%`);
+    }
+    // También el nombre completo como un solo patrón (cubre el match inverso:
+    // "María Pérez" contenido en "María Fernanda Pérez" y viceversa lo resuelve
+    // el scoring; aquí basta con no perder candidatos por el split en palabras).
+    if (nameTerms.length === 0 && fullName) {
+      ors.push(`${nameExpr} ILIKE $${n++}`);
+      values.push(`%${accentSearchReady ? stripAccents(fullName.toLowerCase()) : fullName.toLowerCase()}%`);
+    }
+
+    if (ors.length === 0) return [];
+
+    const rows = (await sql.query(
+      `SELECT ${SELECT_COLS} FROM missing_persons
+       WHERE ${ors.join(" OR ")}
+       ORDER BY created_at DESC
+       LIMIT ${DUP_CANDIDATE_POOL}`,
+      values,
+    )) as Row[];
+    return rows.map(rowToPerson);
+  }
+
+  // Fallback en memoria (modo demo): mismo criterio de pre-filtro.
+  const norm = (s: string) => stripAccents(s.toLowerCase());
+  const fullNorm = norm(fullName);
+  return [...memoryStore.values()]
+    .filter((m) => {
+      if (targetPhone) {
+        const candPhone = normalizePhone(m.contact);
+        if (candPhone && candPhone.slice(-PHONE_SUFFIX_LEN) === targetPhone.slice(-PHONE_SUFFIX_LEN)) {
+          return true;
+        }
+      }
+      const candName = norm(m.name);
+      if (nameTerms.length > 0 && nameTerms.every((t) => candName.includes(t))) return true;
+      if (candName.includes(fullNorm) || fullNorm.includes(candName)) return true;
+      return false;
+    })
+    .map(({ photo: _photo, resolutionPhoto: _rp, ...rest }) => rest)
+    .slice(0, DUP_CANDIDATE_POOL);
+}
+
+/**
+ * Busca posibles duplicados de un reporte que se está creando, combinando
+ * varias señales (teléfono, nombre, zona, edad) en un puntaje. A diferencia de
+ * la búsqueda de texto del listado, aquí el teléfono normalizado es la señal
+ * más fuerte: dos "María Pérez" pueden ser personas distintas, pero el mismo
+ * número de contacto casi siempre es el mismo caso.
+ *
+ * El pre-filtro (teléfono o nombre) se hace en SQL con LIMIT, así que la consulta
+ * escala con la base de datos; solo se puntúa en memoria un puñado de candidatos.
+ *
+ * No fusiona ni bloquea nada: solo ordena candidatos para que un humano elija.
+ */
+export async function findDuplicates(
+  input: FindDuplicatesInput,
+): Promise<DuplicateCandidate[]> {
+  const name = (input.name ?? "").trim();
+  if (name.length < 3) return [];
+
+  const targetAge = normalizeAge(input.age);
+  const targetPhone = normalizePhone(input.contact);
+  const place = (input.lastSeen ?? "").trim();
+  const nameTerms = searchTerms(name).map(stripAccents);
+
+  // Solo puede ser candidato quien alcance DUP_MIN_SCORE, y eso exige coincidir
+  // por teléfono (peso 100) o por nombre (peso 40): zona (15) y edad (10) por sí
+  // solas nunca llegan al umbral. Por eso basta con TRAER de la base únicamente
+  // los registros que coinciden por teléfono O por nombre, en vez de cargar toda
+  // la tabla en memoria. El scoring fino (zona, edad, dirección del match) se
+  // hace luego sobre ese conjunto pequeño.
+  const pool = await fetchDuplicateCandidatePool({
+    targetPhone,
+    nameTerms,
+    fullName: name,
+  });
+
+  const norm = (s: string) => stripAccents(s.toLowerCase());
+  const targetNameNorm = norm(name);
+
+  const scored: DuplicateCandidate[] = [];
+  for (const person of pool) {
+    const reasons: DuplicateReasons = {
+      phone: false,
+      name: false,
+      place: false,
+      age: false,
+    };
+
+    // Teléfono: comparamos el contacto del candidato (extraído de su texto).
+    if (targetPhone) {
+      const candPhone = normalizePhone(person.contact);
+      if (candPhone && candPhone === targetPhone) reasons.phone = true;
+    }
+
+    // Nombre: cada palabra del reporte aparece en el nombre del candidato, o
+    // viceversa (cubre "María Pérez" vs "María Fernanda Pérez").
+    const candNameNorm = norm(person.name);
+    const allTermsHit =
+      nameTerms.length > 0 &&
+      nameTerms.every((t) => candNameNorm.includes(t));
+    const reverseHit =
+      candNameNorm.length > 0 &&
+      (candNameNorm.includes(targetNameNorm) ||
+        targetNameNorm.includes(candNameNorm));
+    if (allTermsHit || reverseHit) reasons.name = true;
+
+    // Zona: substring acento-insensible en ambas direcciones.
+    if (place && person.lastSeen) {
+      const a = norm(place);
+      const b = norm(person.lastSeen);
+      if (a.includes(b) || b.includes(a)) reasons.place = true;
+    }
+
+    // Edad: dentro del margen.
+    if (
+      targetAge !== null &&
+      person.age !== null &&
+      Math.abs(person.age - targetAge) <= AGE_MATCH_YEARS
+    ) {
+      reasons.age = true;
+    }
+
+    const score =
+      (reasons.phone ? DUP_WEIGHT.phone : 0) +
+      (reasons.name ? DUP_WEIGHT.name : 0) +
+      (reasons.place ? DUP_WEIGHT.place : 0) +
+      (reasons.age ? DUP_WEIGHT.age : 0);
+
+    if (score >= DUP_MIN_SCORE) scored.push({ person, score, reasons });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || b.person.createdAt - a.person.createdAt)
+    .slice(0, DUP_LIMIT);
+}
+
+
 export async function addMissing(
   input: NewMissingPerson,
 ): Promise<MissingPerson> {

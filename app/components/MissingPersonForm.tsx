@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import DuplicateSuggestions, {
+  type DuplicatePerson,
+} from "./DuplicateSuggestions";
 
 export interface MissingPersonPayload {
   name: string;
@@ -14,6 +17,11 @@ export interface MissingPersonPayload {
 interface Props {
   onCancel: () => void;
   onSubmit: (payload: MissingPersonPayload) => Promise<void>;
+  /**
+   * Se invoca cuando, durante el llenado, el usuario reconoce a su persona entre
+   * los posibles duplicados ya reportados y elige verla en vez de crear otra.
+   */
+  onViewExisting?: (candidate: DuplicatePerson) => void;
 }
 
 const MAX_DIM = 800;
@@ -43,7 +51,11 @@ async function fileToResizedDataUrl(file: File): Promise<string> {
   return canvas.toDataURL("image/jpeg", JPEG_QUALITY);
 }
 
-export default function MissingPersonForm({ onCancel, onSubmit }: Props) {
+export default function MissingPersonForm({
+  onCancel,
+  onSubmit,
+  onViewExisting,
+}: Props) {
   const [name, setName] = useState("");
   const [age, setAge] = useState("");
   const [lastSeen, setLastSeen] = useState("");
@@ -145,6 +157,16 @@ export default function MissingPersonForm({ onCancel, onSubmit }: Props) {
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-900"
             />
           </div>
+
+          {onViewExisting && (
+            <DuplicateSuggestions
+              name={name}
+              age={age}
+              lastSeen={lastSeen}
+              contact={contact}
+              onView={onViewExisting}
+            />
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
