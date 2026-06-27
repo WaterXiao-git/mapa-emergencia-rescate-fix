@@ -38,11 +38,27 @@ interface Props {
 }
 
 function shareUrl(person: MissingPerson): string {
-  if (typeof window === "undefined") return "https://terremotovenezuela.app/";
-  return `${window.location.origin}/#desaparecidas`;
+  const hash = person.status === "found" ? "/#localizados" : "/#desaparecidas";
+  if (typeof window === "undefined") return `https://terremotovenezuela.app${hash}`;
+  return `${window.location.origin}${hash}`;
+}
+
+function shareTitle(person: MissingPerson): string {
+  return person.status === "found"
+    ? `Ya localizaron a ${person.name}`
+    : `Buscamos a ${person.name}`;
 }
 
 function shareText(person: MissingPerson): string {
+  // Ya localizada: el texto de búsqueda no aplica, se comparte la buena noticia.
+  // Fraseo neutro en género ("localizaron a") porque la persona puede ser
+  // hombre o mujer.
+  if (person.status === "found") {
+    return [
+      `✅ ¡Buenas noticias! Ya localizaron a ${person.name}, está a salvo.`,
+      "Gracias a todos por ayudar a difundir 🙏",
+    ].join(" ");
+  }
   const parts = [
     `🚨 Buscamos a ${person.name}`,
     person.age !== null ? `${person.age} años.` : null,
@@ -138,11 +154,11 @@ export default function MissingPersonDetail({
       return;
     }
     try {
-      await navigator.share({ title: `Buscamos a ${person.name}`, text, url });
+      await navigator.share({ title: shareTitle(person), text, url });
     } catch {
       /* el usuario canceló */
     }
-  }, [copyShare, person.name, text, url]);
+  }, [copyShare, person, text, url]);
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
     touchStartX.current = e.touches[0]?.clientX ?? null;

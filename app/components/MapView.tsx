@@ -9,11 +9,15 @@ import {
   TileLayer,
   useMap,
   useMapEvents,
+  ZoomControl,
 } from "react-leaflet";
 import Supercluster, { type ClusterProperties, type AnyProps } from "supercluster";
 import { REPORT_TYPES, type EmergencyReport, type ReportType } from "@/lib/types";
 import { timeAgo } from "@/lib/format";
+import { xShareHref, whatsappShareHref } from "@/lib/share";
+import LinkText from "./LinkText";
 import type { MissingMapMarker } from "@/lib/missing";
+import EdificiosAfectadosLayer from "./EdificiosAfectadosLayer";
 
 export type MapBounds = {
   north: number;
@@ -152,7 +156,7 @@ function MissingClusterLayer({
             }}
           >
             <Popup>
-              <div className="space-y-1">
+              <div className="space-y-1.5 text-sm">
                 <p className="font-semibold">{REPORT_TYPES.missing.emoji} Se busca</p>
                 {p.photoUrl && (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -160,12 +164,16 @@ function MissingClusterLayer({
                     src={p.photoUrl}
                     alt={`Foto de ${p.name}`}
                     loading="lazy"
-                    className="my-1 max-h-40 w-full rounded-md object-cover"
+                    className="my-1 max-h-52 w-full rounded-lg bg-slate-100 object-contain"
                   />
                 )}
                 <p className="font-medium">{p.name}</p>
-                {p.age !== null && <p>{p.age} años</p>}
-                {p.lastSeen && <p className="text-sm">📍 {p.lastSeen}</p>}
+                {p.age !== null && (
+                  <p className="text-xs text-slate-600">{p.age} años</p>
+                )}
+                {p.lastSeen && (
+                  <p className="text-slate-600">📍 {p.lastSeen}</p>
+                )}
                 <a
                   href="#desaparecidas"
                   className="mt-1 inline-block text-xs font-medium text-purple-700 underline"
@@ -199,6 +207,71 @@ function FlyToHandler({
       map.once("moveend", () => { getMarker(id)?.openPopup(); });
     }
   }, [focus, map, getMarker]);
+  return null;
+}
+
+/** Cierra el popup abierto al presionar Esc o al clicar FUERA del mapa (Leaflet
+ * solo lo cierra al clicar dentro de su contenedor). Acotado: no hace nada si
+ * hay un modal/diálogo abierto (lo maneja él). */
+function EscClosePopup() {
+  const map = useMap();
+  useEffect(() => {
+    const modalOpen = () =>
+      !!document.querySelector(
+        '[role="dialog"][aria-modal="true"]:not(.hidden)',
+      );
+    const popupOpen = () => !!document.querySelector(".leaflet-popup");
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (modalOpen()) return;
+      if (popupOpen()) {
+        map.closePopup();
+        event.stopPropagation();
+      }
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (!popupOpen() || modalOpen()) return;
+      // Los clics DENTRO del mapa (marcadores, mapa, popup) los maneja Leaflet;
+      // cerramos solo cuando el clic cae FUERA del contenedor del mapa.
+      if (map.getContainer().contains(event.target as Node)) return;
+      map.closePopup();
+    };
+
+    window.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onPointerDown, true);
+    };
+  }, [map]);
+  return null;
+}
+
+/** Centra y hace zoom para que entren en pantalla los pines del filtro activo. */
+function FitToBoundsHandler({
+  fitRequest,
+}: {
+  fitRequest: { points: { lat: number; lng: number }[]; ts: number } | null;
+}) {
+  const map = useMap();
+  const lastTs = useRef<number | null>(null);
+  useEffect(() => {
+    if (!fitRequest || fitRequest.ts === lastTs.current) return;
+    lastTs.current = fitRequest.ts;
+    const pts = fitRequest.points;
+    if (pts.length === 0) return;
+    if (pts.length === 1) {
+      map.flyTo([pts[0].lat, pts[0].lng], Math.max(map.getZoom(), 15), {
+        duration: 0.6,
+      });
+      return;
+    }
+    const bounds = L.latLngBounds(
+      pts.map((p) => [p.lat, p.lng] as [number, number]),
+    );
+    map.flyToBounds(bounds, { padding: [60, 60], maxZoom: 16, duration: 0.6 });
+  }, [fitRequest, map]);
   return null;
 }
 
@@ -255,6 +328,10 @@ interface MapViewProps {
   focus: { lat: number; lng: number; ts: number; id?: string } | null;
   center: [number, number];
   zoom: number;
+  /** Pedido para encuadrar el mapa a un conjunto de pines (al filtrar por tipo). */
+  fitRequest?: { points: { lat: number; lng: number }[]; ts: number } | null;
+  /** Muestra la capa de edificios afectados (snapshot de sismovenezuela.org). */
+  showEdificios?: boolean;
 }
 
 export default function MapView({
@@ -271,6 +348,8 @@ export default function MapView({
   focus,
   center,
   zoom,
+  fitRequest = null,
+  showEdificios = false,
 }: MapViewProps) {
   const markerRefs = useRef<Map<string, L.Marker>>(new Map());
   const getMarker = useCallback((id: string) => markerRefs.current.get(id), []);
@@ -287,13 +366,24 @@ export default function MapView({
   );
 
   return (
-    <MapContainer center={center} zoom={zoom} scrollWheelZoom className="h-full w-full">
+    <MapContainer
+      center={center}
+      zoom={zoom}
+      scrollWheelZoom
+      zoomControl={false}
+      className="h-full w-full"
+    >
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
+      <ZoomControl position="topright" />
       <ResizeHandler />
       <FlyToHandler focus={focus} getMarker={getMarker} />
+      <FitToBoundsHandler fitRequest={fitRequest} />
+      <EscClosePopup />
+
+      {showEdificios && <EdificiosAfectadosLayer />}
       <BoundsHandler onBoundsChange={onBoundsChange} />
       <ClickHandler onPick={onPick} />
 
@@ -312,30 +402,60 @@ export default function MapView({
           }}
         >
           <Popup>
-            <div className="space-y-1">
+            <div className="space-y-1.5 text-sm">
               <p className="font-semibold">
                 {REPORT_TYPES[report.type].emoji} {REPORT_TYPES[report.type].label}
               </p>
               {report.photoUrl && (
-                // eslint-disable-next-line @next/next/no-img-element
                 <a href={report.photoUrl} target="_blank" rel="noopener noreferrer" aria-label="Ver foto en grande">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={report.photoUrl}
                     alt="Foto del reporte"
                     loading="lazy"
-                    className="my-1 max-h-40 w-full rounded-md object-cover"
+                    className="my-1 max-h-52 w-full rounded-lg bg-slate-100 object-contain"
                   />
                 </a>
               )}
               <p className="font-medium">{report.place}</p>
-              {report.affected > 0 && <p>Personas afectadas/atrapadas: {report.affected}</p>}
-              {report.needs && <p>Necesidad: {report.needs}</p>}
+              {report.affected > 0 && (
+                <p className="text-xs text-slate-600">
+                  Personas afectadas/atrapadas: {report.affected}
+                </p>
+              )}
+              {report.needs && (
+                <p className="break-words text-slate-600">
+                  Necesidad: <LinkText text={report.needs} />
+                </p>
+              )}
               <p
-                className="text-xs text-gray-500"
+                className="text-xs text-slate-500"
                 title={new Date(report.createdAt).toLocaleString("es-VE")}
               >
                 🕒 {timeAgo(report.createdAt)} · {new Date(report.createdAt).toLocaleString("es-VE")}
               </p>
+              <div className="mt-2 flex gap-1.5">
+                <a
+                  href={xShareHref(report)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Compartir en X"
+                  style={{ color: "#ffffff" }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-md bg-black px-2 py-1.5 text-xs font-semibold no-underline transition hover:opacity-90"
+                >
+                  <span aria-hidden className="font-bold">𝕏</span> Compartir
+                </a>
+                <a
+                  href={whatsappShareHref(report)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Compartir por WhatsApp"
+                  style={{ color: "#0f172a" }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-md bg-[#4ade80] px-2 py-1.5 text-xs font-bold no-underline transition hover:brightness-95"
+                >
+                  WhatsApp
+                </a>
+              </div>
               <button
                 type="button"
                 onClick={() => onConfirm(report.id)}
