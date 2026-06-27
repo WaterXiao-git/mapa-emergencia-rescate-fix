@@ -294,6 +294,10 @@ export interface MissingPageResult {
   totalPages: number;
   /** true si `total` se truncó en SEARCH_COUNT_CAP (mostrar "500+"). */
   totalCapped: boolean;
+  /** Personas menores de 18 años (age < 18 o age null). */
+  underAge: number;
+  /** Personas de 18 años o más. */
+  overAge: number;
 }
 
 function clampInt(
@@ -380,6 +384,23 @@ export async function listMissingPage(
     const countRows = (await sql.query(countSql, values)) as { n: number }[];
     const total = countRows[0]?.n ?? 0;
     const totalCapped = hasSearch && total >= SEARCH_COUNT_CAP;
+
+    // Conteo de menores de 18 (age < 18 o null) y mayores de 18.
+    const ageCountSql = hasSearch
+      ? `SELECT
+           count(*) FILTER (WHERE age < 18 OR age IS NULL)::int AS under_age,
+           count(*) FILTER (WHERE age >= 18)::int AS over_age
+         FROM (SELECT age FROM missing_persons ${whereSql} LIMIT ${SEARCH_COUNT_CAP}) t`
+      : `SELECT
+           count(*) FILTER (WHERE age < 18 OR age IS NULL)::int AS under_age,
+           count(*) FILTER (WHERE age >= 18)::int AS over_age
+         FROM missing_persons ${whereSql}`;
+    const ageRows = (await sql.query(ageCountSql, values)) as {
+      under_age: number;
+      over_age: number;
+    }[];
+    const underAge = ageRows[0]?.under_age ?? 0;
+    const overAge = ageRows[0]?.over_age ?? 0;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(requestedPage, totalPages);
     const offset = (page - 1) * pageSize;
@@ -389,7 +410,7 @@ export async function listMissingPage(
       [...values, pageSize, offset],
     )) as Row[];
 
-    return { people: rows.map(rowToPerson), total, page, pageSize, totalPages, totalCapped };
+    return { people: rows.map(rowToPerson), total, page, pageSize, totalPages, totalCapped, underAge, overAge };
   }
 
   // Fallback en memoria (modo demo sin DB). Búsqueda acento-insensitiva.
@@ -410,6 +431,8 @@ export async function listMissingPage(
     .map(({ photo: _photo, resolutionPhoto: _rp, ...rest }) => rest);
 
   const total = filtered.length;
+  const underAge = filtered.filter((p) => p.age == null || p.age < 18).length;
+  const overAge = filtered.filter((p) => p.age != null && p.age >= 18).length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(requestedPage, totalPages);
   const offset = (page - 1) * pageSize;
@@ -420,6 +443,8 @@ export async function listMissingPage(
     pageSize,
     totalPages,
     totalCapped: false,
+    underAge,
+    overAge,
   };
 }
 

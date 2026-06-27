@@ -58,6 +58,8 @@ export default function MissingPersons() {
   const [people, setPeople] = useState<MissingPerson[]>([]);
   const [total, setTotal] = useState(0);
   const [totalCapped, setTotalCapped] = useState(false);
+  const [underAge, setUnderAge] = useState(0);
+  const [overAge, setOverAge] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
@@ -123,6 +125,8 @@ export default function MissingPersons() {
         setPeople(nextPeople);
         setTotal(nextTotal);
         setTotalCapped(Boolean(data.totalCapped));
+        setUnderAge(data.underAge ?? 0);
+        setOverAge(data.overAge ?? 0);
         setTotalPages(data.totalPages ?? 1);
         setPersistent(Boolean(data.persistent));
         setLastFetchAt(Date.now());
@@ -279,6 +283,16 @@ export default function MissingPersons() {
               >
                 {total} reportada{total === 1 ? "" : "s"}
               </span>
+              {underAge > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                  👦 {underAge} menor{underAge === 1 ? "" : "es"}
+                </span>
+              )}
+              {overAge > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                  🧑 {overAge} adulto{overAge === 1 ? "" : "s"}
+                </span>
+              )}
             </div>
             <p className="mt-1 text-sm text-slate-600">
               Lista de personas que se buscan tras el terremoto. Si reconoces a

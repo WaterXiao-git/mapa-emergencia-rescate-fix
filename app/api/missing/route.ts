@@ -59,6 +59,8 @@ export async function GET(request: Request) {
       page: result.page,
       pageSize: result.pageSize,
       totalPages: result.totalPages,
+      underAge: result.underAge,
+      overAge: result.overAge,
       persistent: isPersistent(),
     },
     hasSearch ? SEARCH_CACHE_HEADERS : LIST_CACHE_HEADERS,
