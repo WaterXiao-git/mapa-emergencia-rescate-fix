@@ -167,6 +167,7 @@ const DESKTOP_ICON = {
   "/guia": HeartHandshake,
   "/acopio": HandHeart,
   "/apoyo-global": Globe2,
+  "/coordinacion": Link2,
   "/federacion": HandHeart,
   "/chat": MessageCircle,
 };
