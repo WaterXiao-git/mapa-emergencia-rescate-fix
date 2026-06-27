@@ -153,7 +153,10 @@ export default function FoundPersons() {
   }
 
   return (
-    <div ref={listTopRef} className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-6">
+    <div
+      ref={listTopRef}
+      className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-6"
+    >
       <div className="mx-auto w-full max-w-7xl px-4 py-10">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -216,7 +219,8 @@ export default function FoundPersons() {
 
         {isSearching && (
           <p className="mt-3 text-xs font-medium text-slate-500">
-            {totalCapped ? `${total}+` : total} resultado{total === 1 ? "" : "s"} para "{debouncedQuery.trim()}"
+            {totalCapped ? `${total}+` : total} resultado
+            {total === 1 ? "" : "s"} para {debouncedQuery.trim()}
           </p>
         )}
 
