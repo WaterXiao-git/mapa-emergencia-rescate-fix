@@ -1,19 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Heart } from "lucide-react";
-import { formatDonationUsd, type Donation, type DonationStats } from "@/lib/donation-shared";
+import { formatDonationUsd, type Donation } from "@/lib/donation-shared";
 
-const POLL_INTERVAL_MS = 7000;
-
-interface DonationsResponse {
-  stats: DonationStats;
-  recent: Donation[];
-}
-
-function formatCount(count: number): string {
-  return new Intl.NumberFormat("es-VE").format(count);
-}
+const PLACEHOLDER_DONATIONS = [
+  { id: "p1", name: "María González", amountCents: 2500, createdAt: Date.now() },
+  { id: "p2", name: "Carlos Rodríguez", amountCents: 5000, createdAt: Date.now() },
+  { id: "p3", name: "Ana Martínez", amountCents: 1000, createdAt: Date.now() },
+  { id: "p4", name: "Luis Hernández", amountCents: 10000, createdAt: Date.now() },
+  { id: "p5", name: "Carmen López", amountCents: 1500, createdAt: Date.now() },
+  { id: "p6", name: "Pedro García", amountCents: 3000, createdAt: Date.now() },
+  { id: "p7", name: "Laura Pérez", amountCents: 7500, createdAt: Date.now() },
+  { id: "p8", name: "Jorge Sánchez", amountCents: 2000, createdAt: Date.now() },
+  { id: "p9", name: "Sofía Ramírez", amountCents: 4000, createdAt: Date.now() },
+  { id: "p10", name: "Miguel Torres", amountCents: 6000, createdAt: Date.now() },
+];
 
 function DonationMarqueeItem({
   donation,
@@ -48,54 +50,12 @@ export default function DonationsTicker({
 }: {
   variant?: "default" | "hero";
 }) {
-  const [data, setData] = useState<DonationsResponse | null>(null);
+  const items = useMemo(() => [...PLACEHOLDER_DONATIONS, ...PLACEHOLDER_DONATIONS], []);
 
-  const fetchDonations = useCallback(async () => {
-    try {
-      const res = await fetch("/api/donations", { cache: "no-cache" });
-      if (!res.ok) return;
-      setData(await res.json());
-    } catch {
-      /* reintenta en el siguiente ciclo */
-    }
-  }, []);
+  const totalCount = PLACEHOLDER_DONATIONS.length;
+  const totalCents = PLACEHOLDER_DONATIONS.reduce((sum, d) => sum + d.amountCents, 0);
 
-  useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | null = null;
-
-    const start = () => {
-      if (interval) return;
-      fetchDonations();
-      interval = setInterval(fetchDonations, POLL_INTERVAL_MS);
-    };
-
-    const stop = () => {
-      if (interval) clearInterval(interval);
-      interval = null;
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") start();
-      else stop();
-    };
-
-    onVisibility();
-    document.addEventListener("visibilitychange", onVisibility);
-
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [fetchDonations]);
-
-  const items = useMemo(() => {
-    const recent = data?.recent ?? [];
-    if (recent.length === 0) return [];
-    return [...recent, ...recent];
-  }, [data?.recent]);
-
-  const stats = data?.stats;
-  const hasDonations = (stats?.count ?? 0) > 0;
+  const hasDonations = totalCount > 0;
 
   const isHero = variant === "hero";
 
@@ -119,9 +79,9 @@ export default function DonationsTicker({
               <span aria-hidden className="mr-1">
                 💜
               </span>
-              {formatCount(stats!.count)} {stats!.count === 1 ? "persona ha donado" : "personas han donado"}
+              {totalCount} {totalCount === 1 ? "persona ha donado" : "personas han donado"}
               {" · "}
-              {formatDonationUsd(stats!.totalCents)} recaudados
+              {formatDonationUsd(totalCents)} recaudados
             </>
           ) : (
             "Sé la primera persona en apoyar esta plataforma de rescate."
