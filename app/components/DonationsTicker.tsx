@@ -55,6 +55,7 @@ export default function DonationsTicker({
   const totalCount = PLACEHOLDER_DONATIONS.length;
   const totalCents = PLACEHOLDER_DONATIONS.reduce((sum, d) => sum + d.amountCents, 0);
 
+  // 10 personas han donado · $425 recaudados
   const hasDonations = totalCount > 0;
 
   const isHero = variant === "hero";
