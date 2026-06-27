@@ -17,6 +17,7 @@ const STATIC_PATHS = [
   { path: "/guia", changeFrequency: "weekly", priority: 0.8 },
   { path: "/acopio", changeFrequency: "daily", priority: 0.7 },
   { path: "/apoyo-global", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/federacion", changeFrequency: "weekly", priority: 0.7 },
   { path: "/riesgo-sismico", changeFrequency: "monthly", priority: 0.6 },
   { path: "/privacidad", changeFrequency: "yearly", priority: 0.3 },
 ] as const;
